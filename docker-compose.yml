@@ -1,0 +1,22 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: pdflite-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: pdflite
+      MYSQL_USER: pdflite
+      MYSQL_PASSWORD: pdflite_dev_password
+      MYSQL_ROOT_PASSWORD: pdflite_root_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - pdflite_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-updflite", "-ppdflite_dev_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  pdflite_mysql_data:

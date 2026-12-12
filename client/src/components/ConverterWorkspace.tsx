@@ -42,7 +42,6 @@ import {
   rotateCropClockwise,
 } from '../utils/imageProcessor';
 import { buildPdfFromImages, triggerPdfDownload } from '../utils/pdfBuilder';
-import { loadLocalPreferences } from '../utils/preferences';
 import { CameraModal } from './CameraModal';
 import { CropModal } from './CropModal';
 
@@ -164,17 +163,10 @@ export function ConverterWorkspace() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const imagesRef = useRef<SelectedImage[]>([]);
 
-  const localPrefs = loadLocalPreferences();
   const [images, setImages] = useState<SelectedImage[]>([]);
-  const [preset, setPreset] = useState<QualityPreset>(
-    user?.defaultPreset || localPrefs.defaultPreset
-  );
-  const [pageFormat, setPageFormat] = useState<PageFormat>(
-    user?.defaultPageSize || localPrefs.defaultPageSize
-  );
-  const [filter, setFilter] = useState<ImageFilter>(
-    user?.defaultFilter || localPrefs.defaultFilter
-  );
+  const [preset, setPreset] = useState<QualityPreset>(user?.defaultPreset || 'under_1mb');
+  const [pageFormat, setPageFormat] = useState<PageFormat>(user?.defaultPageSize || 'fit');
+  const [filter, setFilter] = useState<ImageFilter>(user?.defaultFilter || 'photo');
   const [resizePercent, setResizePercent] = useState<number>(75);
   const [qualityPercent, setQualityPercent] = useState<number>(80);
   const [filename, setFilename] = useState<string>('document');

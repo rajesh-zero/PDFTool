@@ -7,7 +7,6 @@ import {
   LogOut,
   Monitor,
   Moon,
-  Settings,
   Sun,
   UserCheck,
   X,
@@ -106,19 +105,6 @@ export function SideDrawer({ open, currentPath, onClose, onNavigate }: SideDrawe
           >
             <ImagePlus className="h-4 w-4 shrink-0" />
             <span>Image to PDF</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => go('/settings')}
-            className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
-              currentPath === '/settings'
-                ? 'border border-indigo-500/20 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
-                : 'border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Settings className="h-4 w-4 shrink-0" />
-            <span>Settings</span>
           </button>
         </nav>
 

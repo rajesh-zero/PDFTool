@@ -9,6 +9,10 @@
     } else {
       document.documentElement.classList.remove('dark');
     }
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', isDark ? '#111827' : '#ffffff');
+    }
   } catch (_err) {
     // Ignore storage access failures in restricted browsing modes
   }

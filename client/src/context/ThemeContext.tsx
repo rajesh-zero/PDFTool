@@ -52,6 +52,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     } else {
       root.classList.remove('dark');
     }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', resolvedTheme === 'dark' ? '#111827' : '#ffffff');
+    }
   }, [resolvedTheme]);
 
   const setTheme = (next: ThemeMode) => {

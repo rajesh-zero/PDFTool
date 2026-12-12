@@ -9,6 +9,15 @@ export type QualityPreset =
 
 export type PageFormat = 'fit' | 'a4' | 'letter';
 
+export type ImageFilter = 'colorpaper' | 'blackwhite' | 'photo';
+
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface SelectedImage {
   id: string;
   file: File;
@@ -16,11 +25,13 @@ export interface SelectedImage {
   width: number;
   height: number;
   rotation: 0 | 90 | 180 | 270;
+  crop?: CropRect;
 }
 
 export interface PdfBuildOptions {
   preset: QualityPreset;
   pageFormat: PageFormat;
+  filter: ImageFilter;
   resizePercent: number;
   qualityPercent: number;
 }
@@ -41,6 +52,7 @@ export interface User {
   name: string;
   defaultPreset: Exclude<QualityPreset, 'custom'>;
   defaultPageSize: PageFormat;
+  defaultFilter: ImageFilter;
   themePreference: ThemeMode;
   createdAt: string;
 }

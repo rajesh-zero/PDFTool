@@ -34,8 +34,13 @@ const REQUIRED_COLUMNS = [
   },
   {
     table: 'users',
+    column: 'default_filter',
+    definition: "VARCHAR(32) NOT NULL DEFAULT 'photo' AFTER default_page_size",
+  },
+  {
+    table: 'users',
     column: 'theme_preference',
-    definition: "VARCHAR(16) NOT NULL DEFAULT 'system' AFTER default_page_size",
+    definition: "VARCHAR(16) NOT NULL DEFAULT 'system' AFTER default_filter",
   },
   {
     table: 'conversion_history',

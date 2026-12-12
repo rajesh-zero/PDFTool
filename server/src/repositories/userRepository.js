@@ -2,7 +2,7 @@ export function createUserRepository(pool) {
   return {
     async findByEmail(email) {
       const [rows] = await pool.query(
-        `SELECT id, email, name, password_hash, default_preset, default_page_size, theme_preference, created_at
+        `SELECT id, email, name, password_hash, default_preset, default_page_size, default_filter, theme_preference, created_at
          FROM users
          WHERE email = ?
          LIMIT 1`,
@@ -13,7 +13,7 @@ export function createUserRepository(pool) {
 
     async findById(userId) {
       const [rows] = await pool.query(
-        `SELECT id, email, name, default_preset, default_page_size, theme_preference, created_at
+        `SELECT id, email, name, default_preset, default_page_size, default_filter, theme_preference, created_at
          FROM users
          WHERE id = ?
          LIMIT 1`,
@@ -24,7 +24,7 @@ export function createUserRepository(pool) {
 
     async findAuthById(userId) {
       const [rows] = await pool.query(
-        `SELECT id, email, name, password_hash, default_preset, default_page_size, theme_preference, created_at
+        `SELECT id, email, name, password_hash, default_preset, default_page_size, default_filter, theme_preference, created_at
          FROM users
          WHERE id = ?
          LIMIT 1`,
@@ -42,12 +42,15 @@ export function createUserRepository(pool) {
       return this.findById(result.insertId);
     },
 
-    async updatePreferences(userId, { defaultPreset, defaultPageSize, themePreference }) {
+    async updatePreferences(
+      userId,
+      { defaultPreset, defaultPageSize, defaultFilter, themePreference }
+    ) {
       await pool.query(
         `UPDATE users
-         SET default_preset = ?, default_page_size = ?, theme_preference = ?
+         SET default_preset = ?, default_page_size = ?, default_filter = ?, theme_preference = ?
          WHERE id = ?`,
-        [defaultPreset, defaultPageSize, themePreference, userId]
+        [defaultPreset, defaultPageSize, defaultFilter, themePreference, userId]
       );
       return this.findById(userId);
     },

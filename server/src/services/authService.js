@@ -6,6 +6,7 @@ import { AppError } from '../utils/errors.js';
 const BCRYPT_ROUNDS = 10;
 const ALLOWED_PRESETS = new Set(['compact_500kb', 'under_1mb', 'high_quality', 'original']);
 const ALLOWED_PAGE_SIZES = new Set(['fit', 'a4', 'letter']);
+const ALLOWED_FILTERS = new Set(['photo', 'colorpaper', 'blackwhite']);
 const ALLOWED_THEMES = new Set(['system', 'light', 'dark']);
 
 function sanitizeUser(row) {
@@ -16,6 +17,7 @@ function sanitizeUser(row) {
     name: row.name,
     defaultPreset: row.default_preset || 'under_1mb',
     defaultPageSize: row.default_page_size || 'fit',
+    defaultFilter: row.default_filter || 'photo',
     themePreference: row.theme_preference || 'system',
     createdAt: row.created_at,
   };
@@ -112,7 +114,10 @@ export function createAuthService({ env, userRepository, apiTokenRepository }) {
       return sanitizeUser(userRow);
     },
 
-    async updatePreferences(userId, { defaultPreset, defaultPageSize, themePreference }) {
+    async updatePreferences(
+      userId,
+      { defaultPreset, defaultPageSize, defaultFilter, themePreference }
+    ) {
       const current = await userRepository.findById(userId);
       if (!current) {
         throw new AppError(404, 'Account not found', 'USER_NOT_FOUND');
@@ -120,6 +125,7 @@ export function createAuthService({ env, userRepository, apiTokenRepository }) {
 
       const nextPreset = defaultPreset ?? current.default_preset;
       const nextPageSize = defaultPageSize ?? current.default_page_size;
+      const nextFilter = defaultFilter ?? current.default_filter ?? 'photo';
       const nextTheme = themePreference ?? current.theme_preference;
 
       if (!ALLOWED_PRESETS.has(nextPreset)) {
@@ -128,6 +134,9 @@ export function createAuthService({ env, userRepository, apiTokenRepository }) {
       if (!ALLOWED_PAGE_SIZES.has(nextPageSize)) {
         throw new AppError(400, 'Invalid default page size', 'INVALID_PAGE_SIZE');
       }
+      if (!ALLOWED_FILTERS.has(nextFilter)) {
+        throw new AppError(400, 'Invalid default filter', 'INVALID_FILTER');
+      }
       if (!ALLOWED_THEMES.has(nextTheme)) {
         throw new AppError(400, 'Invalid theme preference', 'INVALID_THEME');
       }
@@ -135,6 +144,7 @@ export function createAuthService({ env, userRepository, apiTokenRepository }) {
       const updated = await userRepository.updatePreferences(userId, {
         defaultPreset: nextPreset,
         defaultPageSize: nextPageSize,
+        defaultFilter: nextFilter,
         themePreference: nextTheme,
       });
 

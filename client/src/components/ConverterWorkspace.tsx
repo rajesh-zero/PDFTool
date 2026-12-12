@@ -1,10 +1,20 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   Camera,
   Check,
   ChevronLeft,
   ChevronRight,
+  Crop,
   Download,
+  GripVertical,
   ImagePlus,
   RotateCw,
   ShieldCheck,
@@ -14,11 +24,79 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import type { PageFormat, PdfBuildResult, QualityPreset, SelectedImage } from '../types';
+import type {
+  CropRect,
+  ImageFilter,
+  PageFormat,
+  PdfBuildResult,
+  QualityPreset,
+  SelectedImage,
+} from '../types';
 import { deriveDefaultFilename, formatBytes, sanitizePdfFilename } from '../utils/format';
-import { readImageMeta } from '../utils/imageProcessor';
+import {
+  drawTransformedImage,
+  getOrientedDimensions,
+  isFullCrop,
+  loadHtmlImage,
+  readImageMeta,
+  rotateCropClockwise,
+} from '../utils/imageProcessor';
 import { buildPdfFromImages, triggerPdfDownload } from '../utils/pdfBuilder';
+import { loadLocalPreferences } from '../utils/preferences';
 import { CameraModal } from './CameraModal';
+import { CropModal } from './CropModal';
+
+function ImageThumbnail({ item, filter }: { item: SelectedImage; filter: ImageFilter }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const needsCanvas = item.rotation !== 0 || !isFullCrop(item.crop) || filter !== 'photo';
+
+  useEffect(() => {
+    if (!needsCanvas) return;
+    let active = true;
+
+    async function renderThumb() {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const img = await loadHtmlImage(item.previewUrl);
+      if (!active) return;
+
+      const dims = getOrientedDimensions(item.width, item.height, item.rotation, item.crop);
+      const scale = Math.min(1, 640 / Math.max(dims.width, dims.height));
+      const drawW = Math.max(1, Math.round(dims.width * scale));
+      const drawH = Math.max(1, Math.round(dims.height * scale));
+
+      canvas.width = drawW;
+      canvas.height = drawH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      drawTransformedImage(ctx, img, {
+        targetW: drawW,
+        targetH: drawH,
+        rotation: item.rotation,
+        crop: item.crop,
+        filter,
+      });
+    }
+
+    void renderThumb();
+    return () => {
+      active = false;
+    };
+  }, [needsCanvas, item.previewUrl, item.width, item.height, item.rotation, item.crop, filter]);
+
+  if (!needsCanvas) {
+    return (
+      <img
+        src={item.previewUrl}
+        alt={item.file.name}
+        className="max-h-full max-w-full rounded object-contain"
+      />
+    );
+  }
+
+  return <canvas ref={canvasRef} className="max-h-full max-w-full rounded object-contain" />;
+}
 
 function isMobileBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -72,6 +150,12 @@ const PAGE_FORMATS: Array<{ id: PageFormat; label: string }> = [
   { id: 'letter', label: 'Letter' },
 ];
 
+const IMAGE_FILTERS: Array<{ id: ImageFilter; label: string }> = [
+  { id: 'photo', label: 'Photo' },
+  { id: 'colorpaper', label: 'Color Paper' },
+  { id: 'blackwhite', label: 'B&W' },
+];
+
 const ONE_MB = 1024 * 1024;
 
 export function ConverterWorkspace() {
@@ -80,15 +164,31 @@ export function ConverterWorkspace() {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const imagesRef = useRef<SelectedImage[]>([]);
 
+  const localPrefs = loadLocalPreferences();
   const [images, setImages] = useState<SelectedImage[]>([]);
-  const [preset, setPreset] = useState<QualityPreset>(user?.defaultPreset || 'under_1mb');
-  const [pageFormat, setPageFormat] = useState<PageFormat>(user?.defaultPageSize || 'fit');
+  const [preset, setPreset] = useState<QualityPreset>(
+    user?.defaultPreset || localPrefs.defaultPreset
+  );
+  const [pageFormat, setPageFormat] = useState<PageFormat>(
+    user?.defaultPageSize || localPrefs.defaultPageSize
+  );
+  const [filter, setFilter] = useState<ImageFilter>(
+    user?.defaultFilter || localPrefs.defaultFilter
+  );
   const [resizePercent, setResizePercent] = useState<number>(75);
   const [qualityPercent, setQualityPercent] = useState<number>(80);
   const [filename, setFilename] = useState<string>('document');
   const [showResizePanel, setShowResizePanel] = useState<boolean>(false);
   const [showCameraModal, setShowCameraModal] = useState<boolean>(false);
+  const [croppingImageId, setCroppingImageId] = useState<string | null>(null);
+  const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const dragSessionRef = useRef<{
+    index: number;
+    startX: number;
+    startY: number;
+    activated: boolean;
+  } | null>(null);
   const [building, setBuilding] = useState<boolean>(false);
   const [downloaded, setDownloaded] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -110,8 +210,77 @@ export function ConverterWorkspace() {
     if (user && images.length === 0) {
       setPreset(user.defaultPreset);
       setPageFormat(user.defaultPageSize);
+      setFilter(user.defaultFilter || 'photo');
     }
   }, [user, images.length]);
+
+  useEffect(() => {
+    const onPointerMove = (event: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session) return;
+
+      if (!session.activated) {
+        const dist = Math.hypot(event.clientX - session.startX, event.clientY - session.startY);
+        if (dist < 6) return;
+        session.activated = true;
+        setDraggingIndex(session.index);
+      }
+
+      const targetEl = document
+        .elementFromPoint(event.clientX, event.clientY)
+        ?.closest('[data-image-index]');
+      if (!targetEl) return;
+
+      const nextIndex = Number(targetEl.getAttribute('data-image-index'));
+      if (!Number.isInteger(nextIndex) || nextIndex === session.index) return;
+
+      const fromIndex = session.index;
+      session.index = nextIndex;
+      setDraggingIndex(nextIndex);
+
+      setImages((prev) => {
+        if (
+          fromIndex < 0 ||
+          fromIndex >= prev.length ||
+          nextIndex < 0 ||
+          nextIndex >= prev.length
+        ) {
+          return prev;
+        }
+        const copy = [...prev];
+        const [moved] = copy.splice(fromIndex, 1);
+        copy.splice(nextIndex, 0, moved);
+        return copy;
+      });
+    };
+
+    const endReorder = () => {
+      if (!dragSessionRef.current) return;
+      dragSessionRef.current = null;
+      setDraggingIndex(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', endReorder);
+    window.addEventListener('pointercancel', endReorder);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', endReorder);
+      window.removeEventListener('pointercancel', endReorder);
+    };
+  }, []);
+
+  const startCardReorder = (index: number) => (event: ReactPointerEvent<HTMLElement>) => {
+    if (images.length < 2) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    event.preventDefault();
+    dragSessionRef.current = {
+      index,
+      startX: event.clientX,
+      startY: event.clientY,
+      activated: false,
+    };
+  };
 
   const addFiles = useCallback(async (fileList: FileList | File[]) => {
     const incoming = Array.from(fileList).filter((file) => file.type.startsWith('image/'));
@@ -166,6 +335,7 @@ export function ConverterWorkspace() {
         const built = await buildPdfFromImages(images, {
           preset,
           pageFormat,
+          filter,
           resizePercent,
           qualityPercent,
         });
@@ -191,7 +361,7 @@ export function ConverterWorkspace() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [images, preset, pageFormat, resizePercent, qualityPercent]);
+  }, [images, preset, pageFormat, filter, resizePercent, qualityPercent]);
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     if (event.target.files && event.target.files.length > 0) {
@@ -221,9 +391,19 @@ export function ConverterWorkspace() {
     setImages((prev) =>
       prev.map((item) =>
         item.id === id
-          ? { ...item, rotation: ((item.rotation + 90) % 360) as 0 | 90 | 180 | 270 }
+          ? {
+              ...item,
+              rotation: ((item.rotation + 90) % 360) as 0 | 90 | 180 | 270,
+              crop: item.crop ? rotateCropClockwise(item.crop) : undefined,
+            }
           : item
       )
+    );
+  };
+
+  const applyCrop = (id: string, crop: CropRect | undefined) => {
+    setImages((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, crop } : item))
     );
   };
 
@@ -369,13 +549,30 @@ export function ConverterWorkspace() {
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="surface-card rounded-2xl p-4 shadow-xs sm:p-5">
+          <div
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes('Files')) {
+                e.preventDefault();
+                setIsDragging(true);
+              }
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+            className={`surface-card rounded-2xl p-4 shadow-xs transition-colors sm:p-5 ${
+              isDragging ? 'border-indigo-500 bg-indigo-500/5' : ''
+            }`}
+          >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-medium text-[var(--text-primary)]">
                 {images.length} {images.length === 1 ? 'image' : 'images'} selected
                 <span className="ml-2 text-xs font-normal text-[var(--text-muted)]">
                   ({formatBytes(totalOriginalBytes)} original)
                 </span>
+                {images.length > 1 && (
+                  <span className="ml-2 hidden text-xs font-normal text-[var(--text-muted)] sm:inline">
+                    · Drag to reorder
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -411,80 +608,131 @@ export function ConverterWorkspace() {
                 images.length === 1 ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-3'
               }`}
             >
-              {images.map((item, idx) => (
-                <div
-                  key={item.id}
-                  className="group relative overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]"
-                >
+              {images.map((item, idx) => {
+                const dims = getOrientedDimensions(
+                  item.width,
+                  item.height,
+                  item.rotation,
+                  item.crop
+                );
+                const isCropped = !isFullCrop(item.crop);
+                const isBeingDragged = draggingIndex === idx;
+                return (
                   <div
-                    className={`flex items-center justify-center overflow-hidden p-2 ${
-                      images.length === 1 ? 'h-56 sm:h-64' : 'h-36'
+                    key={item.id}
+                    data-image-index={idx}
+                    className={`group relative overflow-hidden rounded-xl border bg-[var(--bg-subtle)] transition-all ${
+                      isBeingDragged
+                        ? 'scale-[0.97] border-indigo-500 opacity-85 ring-2 ring-indigo-500/40'
+                        : 'border-[var(--border-subtle)]'
                     }`}
                   >
-                    <img
-                      src={item.previewUrl}
-                      alt={item.file.name}
-                      style={{ transform: `rotate(${item.rotation}deg)` }}
-                      className="max-h-full max-w-full rounded object-contain transition-transform"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs">
-                    <span className="truncate text-[var(--text-secondary)]">
-                      {images.length > 1 ? `${idx + 1}. ` : ''}
-                      {item.width}×{item.height}
-                    </span>
-
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      {images.length > 1 && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => moveImage(idx, -1)}
-                            disabled={idx === 0}
-                            aria-label="Move earlier"
-                            className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                          >
-                            <ChevronLeft className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => moveImage(idx, 1)}
-                            disabled={idx === images.length - 1}
-                            aria-label="Move later"
-                            className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
-                          >
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => rotateImage(item.id)}
-                        aria-label="Rotate 90 degrees"
-                        className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    {images.length > 1 && (
+                      <div
+                        onPointerDown={startCardReorder(idx)}
+                        title="Drag to reorder"
+                        className="absolute left-2 top-2 z-10 inline-flex cursor-grab items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-xs backdrop-blur-xs select-none touch-none active:cursor-grabbing"
                       >
-                        <RotateCw className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeImage(item.id)}
-                        aria-label="Remove image"
-                        className="rounded p-1 text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                        <GripVertical className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                        <span>{idx + 1}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => removeImage(item.id)}
+                      aria-label="Remove image"
+                      title="Remove"
+                      className={`absolute right-2 top-2 z-10 inline-flex items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 text-[var(--text-secondary)] shadow-xs backdrop-blur-xs transition-colors hover:text-rose-600 dark:hover:text-rose-400 ${
+                        images.length === 1 ? 'p-2' : 'p-1.5'
+                      }`}
+                    >
+                      <X className={images.length === 1 ? 'h-5 w-5' : 'h-4 w-4'} />
+                    </button>
+
+                    <div
+                      onPointerDown={(e) => {
+                        if (e.pointerType === 'mouse' && images.length > 1) {
+                          startCardReorder(idx)(e);
+                        }
+                      }}
+                      className={`flex items-center justify-center overflow-hidden p-2 select-none ${
+                        images.length === 1
+                          ? 'h-56 sm:h-64'
+                          : 'h-36 cursor-grab active:cursor-grabbing'
+                      }`}
+                    >
+                      <ImageThumbnail item={item} filter={filter} />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs">
+                      <span className="truncate text-[var(--text-secondary)]">
+                        {images.length > 1 ? `${idx + 1}. ` : ''}
+                        {dims.width}×{dims.height}
+                      </span>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {images.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => moveImage(idx, -1)}
+                              disabled={idx === 0}
+                              aria-label="Move earlier"
+                              className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                            >
+                              <ChevronLeft className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveImage(idx, 1)}
+                              disabled={idx === images.length - 1}
+                              aria-label="Move later"
+                              className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                            >
+                              <ChevronRight className="h-4 w-4" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setCroppingImageId(item.id)}
+                          aria-label="Crop image"
+                          title="Crop image"
+                          className={`rounded-lg transition-colors hover:bg-[var(--bg-subtle)] ${
+                            images.length === 1 ? 'p-2' : 'p-1.5'
+                          } ${
+                            isCropped
+                              ? 'text-indigo-600 dark:text-indigo-400'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <Crop className={images.length === 1 ? 'h-5 w-5' : 'h-4 w-4'} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => rotateImage(item.id)}
+                          aria-label="Rotate 90 degrees"
+                          title="Rotate 90°"
+                          className={`rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] ${
+                            images.length === 1 ? 'p-2' : 'p-1.5'
+                          }`}
+                        >
+                          <RotateCw className={images.length === 1 ? 'h-5 w-5' : 'h-4 w-4'} />
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
           <div className="surface-card rounded-2xl p-4 shadow-xs sm:p-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Size & Resize
+                Options
               </span>
               <button
                 type="button"
@@ -496,25 +744,103 @@ export function ConverterWorkspace() {
               </button>
             </div>
 
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {PRESETS.map((opt) => {
-                const active = preset === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleSelectPreset(opt.id)}
-                    className={`rounded-xl border px-3 py-2 text-left transition-colors ${
-                      active
-                        ? 'border-indigo-500 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold">{opt.label}</div>
-                    <div className="text-[11px] opacity-75">{opt.hint}</div>
-                  </button>
-                );
-              })}
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="size-preset"
+                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  Size & Resize
+                </label>
+                <select
+                  id="size-preset"
+                  value={preset}
+                  onChange={(e) => {
+                    const val = e.target.value as QualityPreset;
+                    if (val === 'custom') {
+                      setPreset('custom');
+                      setShowResizePanel(true);
+                    } else {
+                      handleSelectPreset(val);
+                      setShowResizePanel(false);
+                    }
+                  }}
+                  className="input-field w-full rounded-xl px-2.5 py-2 text-sm"
+                >
+                  {PRESETS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label} ({opt.hint})
+                    </option>
+                  ))}
+                  <option value="custom">
+                    Custom ({resizePercent}% / {qualityPercent}%)
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="image-filter"
+                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  Filter
+                </label>
+                <select
+                  id="image-filter"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value as ImageFilter)}
+                  className="input-field w-full rounded-xl px-2.5 py-2 text-sm"
+                >
+                  {IMAGE_FILTERS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="page-size"
+                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  Page size
+                </label>
+                <select
+                  id="page-size"
+                  value={pageFormat}
+                  onChange={(e) => setPageFormat(e.target.value as PageFormat)}
+                  className="input-field w-full rounded-xl px-2.5 py-2 text-sm"
+                >
+                  {PAGE_FORMATS.map((fmt) => (
+                    <option key={fmt.id} value={fmt.id}>
+                      {fmt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="pdf-filename"
+                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                >
+                  File name
+                </label>
+                <div className="flex items-center">
+                  <input
+                    id="pdf-filename"
+                    type="text"
+                    value={filename}
+                    onChange={(e) => setFilename(e.target.value)}
+                    placeholder="document"
+                    className="input-field w-full rounded-l-xl px-3 py-2 text-sm"
+                  />
+                  <span className="rounded-r-xl border border-l-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-2 text-xs font-medium text-[var(--text-muted)]">
+                    .pdf
+                  </span>
+                </div>
+              </div>
             </div>
 
             {showResizePanel && (
@@ -564,55 +890,6 @@ export function ConverterWorkspace() {
                 </div>
               </div>
             )}
-
-            <div className="mt-4 grid gap-3 border-t border-[var(--border-subtle)] pt-4 sm:grid-cols-2">
-              <div>
-                <span className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                  Page size
-                </span>
-                <div className="flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
-                  {PAGE_FORMATS.map((fmt) => {
-                    const active = pageFormat === fmt.id;
-                    return (
-                      <button
-                        key={fmt.id}
-                        type="button"
-                        onClick={() => setPageFormat(fmt.id)}
-                        className={`flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                          active
-                            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {fmt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="pdf-filename"
-                  className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  File name
-                </label>
-                <div className="flex items-center">
-                  <input
-                    id="pdf-filename"
-                    type="text"
-                    value={filename}
-                    onChange={(e) => setFilename(e.target.value)}
-                    placeholder="document"
-                    className="input-field w-full rounded-l-xl px-3 py-1.5 text-sm"
-                  />
-                  <span className="rounded-r-xl border border-l-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)]">
-                    .pdf
-                  </span>
-                </div>
-              </div>
-            </div>
           </div>
 
           {errorMsg && (
@@ -679,6 +956,19 @@ export function ConverterWorkspace() {
           onClose={() => setShowCameraModal(false)}
         />
       )}
+
+      {croppingImageId &&
+        (() => {
+          const targetImage = images.find((img) => img.id === croppingImageId);
+          if (!targetImage) return null;
+          return (
+            <CropModal
+              image={targetImage}
+              onApply={(nextCrop) => applyCrop(targetImage.id, nextCrop)}
+              onClose={() => setCroppingImageId(null)}
+            />
+          );
+        })()}
     </div>
   );
 }

@@ -1,4 +1,12 @@
-import type { ApiToken, ConversionEntry, PageFormat, QualityPreset, ThemeMode, User } from '../types';
+import type {
+  ApiToken,
+  ConversionEntry,
+  ImageFilter,
+  PageFormat,
+  QualityPreset,
+  ThemeMode,
+  User,
+} from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -72,6 +80,7 @@ export const api = {
   updatePreferences(payload: {
     defaultPreset?: Exclude<QualityPreset, 'custom'>;
     defaultPageSize?: PageFormat;
+    defaultFilter?: ImageFilter;
     themePreference?: ThemeMode;
   }): Promise<{ user: User }> {
     return request('/api/auth/preferences', {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { Header } from './components/Header';
 import { ConverterWorkspace } from './components/ConverterWorkspace';
@@ -7,7 +7,6 @@ import { AuthPage } from './pages/AuthPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 function AppShell() {
-  const { user, loading } = useAuth();
   const [currentPath, setCurrentPath] = useState<string>(() => window.location.pathname || '/');
 
   useEffect(() => {
@@ -36,13 +35,9 @@ function AppShell() {
       />
     );
   } else if (currentPath === '/settings') {
-    if (!loading && !user) {
-      content = (
-        <AuthPage initialMode="login" onSuccess={() => navigate('/settings')} onBack={() => navigate('/')} />
-      );
-    } else {
-      content = <SettingsPage onBack={() => navigate('/')} />;
-    }
+    content = (
+      <SettingsPage onBack={() => navigate('/')} onSignIn={() => navigate('/login')} />
+    );
   }
 
   return (

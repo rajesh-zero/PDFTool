@@ -1,6 +1,10 @@
 import { PDFDocument } from 'pdf-lib';
 import type { PageFormat, PdfBuildOptions, PdfBuildResult, SelectedImage } from '../types';
-import { encodeImageForPdf, type EncodedPageImage } from './imageProcessor';
+import {
+  encodeImageForPdf,
+  getOrientedDimensions,
+  type EncodedPageImage,
+} from './imageProcessor';
 
 const PAGE_DIMENSIONS: Record<Exclude<PageFormat, 'fit'>, [number, number]> = {
   a4: [595.28, 841.89],
@@ -74,7 +78,7 @@ export async function buildPdfFromImages(
     const scaleFactor = Math.max(0.15, Math.min(1, options.resizePercent / 100));
     const quality = Math.max(0.2, Math.min(0.96, options.qualityPercent / 100));
     const encoded = await Promise.all(
-      images.map((item) => encodeImageForPdf(item, { scaleFactor, quality }))
+      images.map((item) => encodeImageForPdf(item, { scaleFactor, quality, filter: options.filter }))
     );
     const pdfBytes = await assemblePdf(encoded, options.pageFormat);
     return {
@@ -94,6 +98,7 @@ export async function buildPdfFromImages(
         encodeImageForPdf(item, {
           scaleFactor: 1,
           quality: 0.94,
+          filter: options.filter,
           preferOriginalIfUnchanged: true,
         })
       )
@@ -117,6 +122,7 @@ export async function buildPdfFromImages(
           scaleFactor: 1,
           maxEdgePx: 2400,
           quality: 0.88,
+          filter: options.filter,
         })
       )
     );
@@ -165,6 +171,7 @@ export async function buildPdfFromImages(
           scaleFactor: 1,
           maxEdgePx: attempt.maxEdgePx,
           quality: attempt.quality,
+          filter: options.filter,
         })
       )
     );
@@ -173,7 +180,10 @@ export async function buildPdfFromImages(
 
     if (pdfBytes.byteLength <= targetCeiling) {
       const avgOriginalEdge =
-        images.reduce((sum, img) => sum + Math.max(img.width, img.height), 0) / images.length;
+        images.reduce((sum, img) => {
+          const dims = getOrientedDimensions(img.width, img.height, img.rotation, img.crop);
+          return sum + Math.max(dims.width, dims.height);
+        }, 0) / images.length;
       const effectiveScale = Math.min(
         100,
         Math.max(15, Math.round((attempt.maxEdgePx / Math.max(1, avgOriginalEdge)) * 100))

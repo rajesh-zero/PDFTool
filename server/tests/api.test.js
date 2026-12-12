@@ -33,17 +33,22 @@ function createInMemoryRepositories() {
           password_hash: passwordHash,
           default_preset: 'under_1mb',
           default_page_size: 'fit',
+          default_filter: 'photo',
           theme_preference: 'system',
           created_at: new Date().toISOString(),
         };
         users.push(row);
         return this.findById(row.id);
       },
-      async updatePreferences(userId, { defaultPreset, defaultPageSize, themePreference }) {
+      async updatePreferences(
+        userId,
+        { defaultPreset, defaultPageSize, defaultFilter, themePreference }
+      ) {
         const u = users.find((row) => row.id === Number(userId));
         if (!u) return null;
         u.default_preset = defaultPreset;
         u.default_page_size = defaultPageSize;
+        u.default_filter = defaultFilter;
         u.theme_preference = themePreference;
         return this.findById(u.id);
       },
@@ -239,6 +244,23 @@ test('cookie-only auth, registration flag, API keys, scoping, and CSV export saf
     assert.equal(meRes.status, 200);
     const meBody = await meRes.json();
     assert.equal(meBody.authMethod, 'session');
+
+    // Update default style/filter and page size preferences
+    const prefRes = await fetch(`${srv.baseUrl}/api/auth/preferences`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: aliceCookie,
+      },
+      body: JSON.stringify({
+        defaultFilter: 'colorpaper',
+        defaultPageSize: 'a4',
+      }),
+    });
+    assert.equal(prefRes.status, 200);
+    const prefBody = await prefRes.json();
+    assert.equal(prefBody.user.defaultFilter, 'colorpaper');
+    assert.equal(prefBody.user.defaultPageSize, 'a4');
 
     // Create API key via session
     const tokRes = await fetch(`${srv.baseUrl}/api/tokens`, {
